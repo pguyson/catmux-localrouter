@@ -1,0 +1,122 @@
+#!/bin/bash
+# Route agents to the local model that is running. One text model runs at a
+# time here, so "the running one" is the route. Writes it to every place the
+# agents read a model name, so pi, omp, Super+A and the launcher all follow:
+#
+#   ~/.config/omarchy/defaults/local-model   what `omarchy agent` opens
+#   ~/.pi/agent/model-alias.json             pi's `local` alias + local fallbacks
+#   ~/.omp/agent/models.yml                  omp's omarchy-local provider (regenerated)
+#   ~/.omp/agent/config.yml                  omp roles + fallbacks that use omarchy-local
+#
+# Run it by hand after `omarchy models start <recipe>`, or right-click the
+# catmux.localrouter bar widget. --no-launch only rewrites the configs.
+#
+# Every new file is computed before any is written: if a step fails, nothing
+# changes and the error says which. A rewritten file keeps a .bak-route copy.
+set -euo pipefail
+
+no_launch=false
+[[ ${1:-} == "--no-launch" ]] && no_launch=true
+
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/agent-local"
+default_file="$HOME/.config/omarchy/defaults/local-model"
+alias_file="$HOME/.pi/agent/model-alias.json"
+pi_local_ext="$HOME/.pi/agent/extensions/omarchy-local.ts"
+omp_models="$HOME/.omp/agent/models.yml"
+omp_config="$HOME/.omp/agent/config.yml"
+
+# `|| true`: set -e would otherwise stop on jq's status when the file is
+# missing or half written, before the empty result is checked below.
+recipe=$(jq -r '
+  [.models[] | select(.kind == "text" and .unit == "active" and .sub_state == "running")]
+  | if length == 1 then .[0].recipe else empty end' "$state_dir/status.json" 2>/dev/null) || true
+[[ -n $recipe ]] || { echo "No local text model is running" >&2; exit 1; }
+model="omarchy-local/$recipe"
+
+# ---- compute ---------------------------------------------------------------
+# pi: the `local` alias becomes the running model, and any omarchy-local model
+# in another chain (fast, coder, ...) is swapped for it too, so no chain ends
+# on a model that isn't up. Every other key and entry is kept as it was.
+pi_new=""
+if [[ -f $alias_file ]]; then
+  pi_new=$(jq --arg m "$model" '
+    .local = [$m]
+    | with_entries(if (.value | type) == "array" and .key != "local"
+                   then .value = [.value[] | if startswith("omarchy-local/") then $m else . end]
+                   else . end)' "$alias_file") || { echo "pi: model-alias.json is not valid JSON" >&2; exit 1; }
+fi
+
+# omp: one provider per port, so the omarchy-local provider lists every model
+# set up here at its own endpoint, the same way pi's generated extension
+# does. Regenerated from that extension, so the two agents can't drift.
+omp_models_new=""
+if [[ -f $omp_models && -f $pi_local_ext ]]; then
+  omp_local=$(node -e '
+    const src = require("fs").readFileSync(process.argv[1], "utf8");
+    const calls = [...src.matchAll(/pi\.registerProvider\((".*?"), (\{[\s\S]*?\n\})\);/g)];
+    const local = calls.map(m => [JSON.parse(m[1]), JSON.parse(m[2])]).find(([name]) => name === "omarchy-local");
+    if (!local) process.exit(1);
+    const p = local[1];
+    process.stdout.write(JSON.stringify({
+      name: p.name, apiKey: p.apiKey,
+      models: p.models.map(m => ({id: m.id, name: m.name, baseUrl: m.baseUrl, reasoning: m.reasoning, input: m.input,
+                                  contextWindow: m.contextWindow, maxTokens: m.maxTokens})),
+    }));
+  ' "$pi_local_ext") || { echo "omp: could not read $pi_local_ext" >&2; exit 1; }
+  omp_block=$(jq -r '
+    "  omarchy-local:\n"
+    + "    name: \(.name)\n"
+    + "    api: openai-completions\n"
+    + "    apiKey: \"\(.apiKey)\"\n"
+    + "    authHeader: true\n"
+    + "    models:\n"
+    + (.models | map(
+          "      - id: \(.id)\n"
+          + "        name: \(.name)\n"
+          + "        baseUrl: \(.baseUrl)\n"
+          + "        reasoning: \(if .reasoning then "true" else "false" end)\n"
+          + "        input: [\(.input | join(", "))]\n"
+          + "        cost:\n          input: 0\n          output: 0\n          cacheRead: 0\n          cacheWrite: 0\n"
+          + "        contextWindow: \(.contextWindow)\n"
+          + "        maxTokens: \(.maxTokens)"
+        ) | join("\n"))' <<<"$omp_local") || { echo "omp: could not build the provider block" >&2; exit 1; }
+  # Replace the block from `  omarchy-local:` up to the next provider or
+  # top-level key, or append it under `providers:` if there is none yet.
+  omp_models_new=$(awk -v block="$omp_block" '
+    /^  omarchy-local:/ && !done { print block; done = 1; skip = 1; next }
+    skip && /^  [^ ]/ { skip = 0 }
+    skip && /^[^ ]/ { skip = 0 }
+    skip { next }
+    { print }
+    END { if (!done) print block }
+  ' "$omp_models") || { echo "omp: could not update $omp_models" >&2; exit 1; }
+fi
+
+# omp roles and fallback chains: the roles that run on the local model, and
+# every fallback line naming an omarchy-local model, become the running one.
+# The file is flat two-space YAML, so the lines are matched exactly.
+omp_config_new=""
+if [[ -f $omp_config ]]; then
+  omp_config_new=$(sed -E \
+    -e "s|^  (tiny\|memory\|commit): .*omarchy-local/.*$|  \1: $model|" \
+    -e "s|^(      - )omarchy-local/.*$|\1$model|" \
+    "$omp_config") || { echo "omp: could not update $omp_config" >&2; exit 1; }
+fi
+
+# ---- write -----------------------------------------------------------------
+backup() { cp -p -- "$1" "$1.bak-route"; }
+# The `-` is stdin: without it diff errors, and `!` would turn that into "changed".
+changed() { ! diff -q "$1" - <<<"$2" >/dev/null; }
+
+mkdir -p "$(dirname "$default_file")"
+if [[ $(cat "$default_file" 2>/dev/null || true) != "$recipe" ]]; then
+  printf '%s\n' "$recipe" >"$default_file"
+fi
+[[ -n $pi_new ]] && changed "$alias_file" "$pi_new" && { backup "$alias_file"; printf '%s\n' "$pi_new" >"$alias_file"; }
+[[ -n $omp_models_new ]] && changed "$omp_models" "$omp_models_new" && { backup "$omp_models"; printf '%s\n' "$omp_models_new" >"$omp_models"; }
+[[ -n $omp_config_new ]] && changed "$omp_config" "$omp_config_new" && { backup "$omp_config"; printf '%s\n' "$omp_config_new" >"$omp_config"; }
+
+echo "$recipe"
+
+$no_launch && exit 0
+exec omarchy-agent --local-model "$recipe"

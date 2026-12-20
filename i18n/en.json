@@ -1,0 +1,6 @@
+{
+  "loading": "Loading…",
+  "none": "No local model",
+  "tooltip": "Open an agent on %1 (right-click)",
+  "tooltipNone": "No local model running — click to set one up"
+}

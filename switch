@@ -1,0 +1,69 @@
+#!/bin/bash
+# Switch the local model in one step: pick from the text models set up here,
+# stop the one running (memory fits one), start the pick, wait until it
+# answers, then run `route` so pi, omp and `omarchy agent` follow it.
+#
+#   switch            interactive list
+#   switch <recipe>   no prompt
+#   switch --status   print the running model and exit
+set -euo pipefail
+
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/agent-local"
+route="$HOME/.config/omarchy/plugins/catmux.localrouter/route"
+status="$state_dir/status.json"
+
+running() { jq -r '[.models[] | select(.kind == "text" and .unit == "active" and .sub_state == "running")] | if length == 1 then .[0].recipe else "" end' "$status" 2>/dev/null || true; }
+
+# Route, then (from a real terminal) pause so the output stays readable:
+# foot has no X-TerminalArgHold, so the window would otherwise close the
+# instant switch exits. Non-terminal runs return straight away.
+finish() {
+  "$route" --no-launch; local rc=$?
+  if [[ -t 0 ]]; then read -rp "Press Enter to close…" _ || true; fi
+  exit $rc
+}
+
+[[ ${1:-} == "--status" ]] && { echo "running: $(running)"; exit 0; }
+
+current=$(running)
+# The models set up here, in status.json order, the running one marked.
+mapfile -t rows < <(jq -r '.models | to_entries[] | select(.value.kind == "text") | "\(.key)\t\(.value.name)"' "$status" 2>/dev/null || true)
+(( ${#rows[@]} )) || { echo "No local text model is set up. Run: omarchy models use best text" >&2; exit 1; }
+
+pick=${1:-}
+if [[ -z $pick ]]; then
+  echo "Local text models (running: ${current:-none}):"
+  for i in "${!rows[@]}"; do
+    id=${rows[$i]%%	*}; name=${rows[$i]#*	}
+    printf '  %s %d) %-32s %s\n' "$([[ $id == "$current" ]] && echo '*' || echo ' ')" "$((i + 1))" "$id" "$name"
+  done
+  read -rp "Switch to [number or recipe, Enter to cancel]: " pick
+  [[ -n $pick ]] || { echo "Cancelled"; exit 0; }
+  [[ $pick =~ ^[0-9]+$ ]] && pick=${rows[$((pick - 1))]%%	*}
+fi
+
+known=false; for r in "${rows[@]}"; do [[ ${r%%	*} == "$pick" ]] && known=true; done
+$known || { echo "Unknown model: $pick" >&2; exit 1; }
+if [[ $pick == "$current" ]]; then
+  echo "$pick is already running; routing to it."
+  finish
+fi
+
+# Stop first: memory fits one text model, and a second would fail to load.
+if [[ -n $current ]]; then
+  echo "Stopping $current…"
+  omarchy-models stop "$current"
+fi
+
+echo "Starting $pick (a minute or so to load)…"
+omarchy-models start "$pick" >&2
+
+# Wait until it answers, in case `start` returns before the server is up.
+for _ in $(seq 1 180); do
+  [[ $(running) == "$pick" ]] && break
+  sleep 1
+done
+[[ $(running) == "$pick" ]] || { echo "$pick did not come up; see: omarchy models logs $pick" >&2; exit 1; }
+
+echo "$pick is up; routing pi and omp to it."
+finish

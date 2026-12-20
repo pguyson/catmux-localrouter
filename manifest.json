@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "catmux.localrouter",
+  "name": "Local Model Router",
+  "version": "1.0.0",
+  "author": "catmux",
+  "description": "Routes agents to whichever local model is running",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "Local Model Router",
+    "description": "Shows the running local model; click to open an agent on it",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
