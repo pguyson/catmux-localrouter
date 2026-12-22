@@ -1,0 +1,4 @@
+#!/bin/bash
+# Runs ./test.sh before every commit. Enable once: git config core.hooksPath .githooks
+# To bypass, knowing why: git commit --no-verify
+cd "$(git rev-parse --show-toplevel)" && exec ./test.sh
