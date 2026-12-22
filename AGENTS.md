@@ -69,6 +69,11 @@ omarchy-models ──writes──▶ ~/.local/state/omarchy/agent-local/status.j
   "omarchy-local", …)` call), not from `status.json`. That is deliberate:
   the two agents cannot drift. omp resolves a model's `baseUrl` before the
   provider's (`e.baseUrl ?? provider.baseUrl`), so per-model ports are real.
+  But omp's validator rejects a provider that has no `baseUrl` of its own
+  and skips every model in it (`"baseUrl" is required when defining custom
+  models`), so the block also carries the running model's `endpoint` as the
+  provider-level `baseUrl`. Do not drop that line; check with
+  `omp models omarchy-local`.
 - `route` rewrites `~/.omp/agent/config.yml` by regex on flat two-space
   lines (`  tiny: …`, `      - omarchy-local/…`). If that file is
   reformatted, the rewrite silently matches nothing — omp keeps the old

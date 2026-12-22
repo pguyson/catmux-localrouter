@@ -46,7 +46,7 @@ Saving any file in the folder reloads it on the bar. Prerequisites: `jq`,
 |---|---|
 | `~/.config/omarchy/defaults/local-model` | What `omarchy agent` / Super+A opens. |
 | `~/.pi/agent/model-alias.json` | `local` alias → `omarchy-local/<running>`; any other chain ending in `omarchy-local/*` is swapped to the running one. |
-| `~/.omp/agent/models.yml` | The `omarchy-local` provider, regenerated from pi's `~/.pi/agent/extensions/omarchy-local.ts` — every installed model at its own port. |
+| `~/.omp/agent/models.yml` | The `omarchy-local` provider, regenerated from pi's `~/.pi/agent/extensions/omarchy-local.ts` — every installed model at its own port; the provider's own `baseUrl` is the running model's endpoint (omp rejects a provider without one). |
 | `~/.omp/agent/config.yml` | `tiny`, `memory`, `commit` roles and every fallback line naming `omarchy-local/*` → the running model. |
 
 Only changed files are rewritten, each with a `.bak-route` copy kept beside it.

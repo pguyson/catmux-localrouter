@@ -27,10 +27,11 @@ omp_config="$HOME/.omp/agent/config.yml"
 
 # `|| true`: set -e would otherwise stop on jq's status when the file is
 # missing or half written, before the empty result is checked below.
-recipe=$(jq -r '
+running=$(jq -r '
   [.models[] | select(.kind == "text" and .unit == "active" and .sub_state == "running")]
-  | if length == 1 then .[0].recipe else empty end' "$state_dir/status.json" 2>/dev/null) || true
-[[ -n $recipe ]] || { echo "No local text model is running" >&2; exit 1; }
+  | if length == 1 then "\(.[0].recipe)\t\(.[0].endpoint // "")" else empty end' "$state_dir/status.json" 2>/dev/null) || true
+IFS=$'\t' read -r recipe endpoint <<<"$running"
+[[ -n $recipe && -n $endpoint ]] || { echo "No local text model is running" >&2; exit 1; }
 model="omarchy-local/$recipe"
 
 # ---- compute ---------------------------------------------------------------
@@ -63,9 +64,12 @@ if [[ -f $omp_models && -f $pi_local_ext ]]; then
                                   contextWindow: m.contextWindow, maxTokens: m.maxTokens})),
     }));
   ' "$pi_local_ext") || { echo "omp: could not read $pi_local_ext" >&2; exit 1; }
-  omp_block=$(jq -r '
+  # omp's validator skips the whole provider when it has no baseUrl of its
+  # own, even with one on every model; a model's own baseUrl wins at request time.
+  omp_block=$(jq -r --arg baseUrl "$endpoint" '
     "  omarchy-local:\n"
     + "    name: \(.name)\n"
+    + "    baseUrl: \($baseUrl)\n"
     + "    api: openai-completions\n"
     + "    apiKey: \"\(.apiKey)\"\n"
     + "    authHeader: true\n"
